@@ -1,0 +1,32 @@
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+config.env
+
+# Runtime data
+*.db
+*.sqlite
+*.sqlite3
+data/
+exports/
+backups/
+
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
