@@ -15,19 +15,17 @@ GENERIC_AWARD_NAMES = {
 }
 
 
-def identify_generic_award(fields: dict[str, str]) -> str | None:
-    """Identify an award from generic ADIF SIG fields."""
-    sig = fields.get("SIG", "").strip().upper()
+def identify_generic_award(sig: str, sig_info: str) -> str | None:
+    """Identify an award from a generic ADIF SIG/SIG_INFO pair."""
+    sig = sig.strip().upper()
+    sig_info = sig_info.strip().upper()
 
     if sig in GENERIC_AWARD_NAMES:
         return GENERIC_AWARD_NAMES[sig]
 
     # VKFF is a WWFF reference prefix.
-    for field in ("SIG_INFO", "MY_SIG_INFO"):
-        reference = fields.get(field, "").strip().upper()
-
-        if reference.startswith(("VKFF-", "WWFF-")):
-            return "WWFF"
+    if sig_info.startswith(("VKFF-", "WWFF-")):
+        return "WWFF"
 
     return None
 
@@ -36,12 +34,14 @@ def classify_awards(qso: QSO) -> ClassifiedQSO:
     """
     Identify award references and their roles.
 
-    Explicit contacted-station references are hunter references.
-    MY_* references are activator references.
+    Explicit award-specific fields are processed first.
+    Generic SIG/SIG_INFO fields identify hunter references.
+    Generic MY_SIG/MY_SIG_INFO fields identify activator references.
     """
     fields = qso.fields
     awards: dict[str, AwardReferences] = {}
 
+    # Process explicit award-specific fields.
     for award, (hunter_field, activator_field) in AWARD_FIELDS.items():
         hunter = fields.get(hunter_field, "").strip() or None
         activator = fields.get(activator_field, "").strip() or None
@@ -52,19 +52,36 @@ def classify_awards(qso: QSO) -> ClassifiedQSO:
                 activator=activator,
             )
 
-    generic_award = identify_generic_award(fields)
+    # Process the generic hunter fields.
+    hunter_award = identify_generic_award(
+        fields.get("SIG", ""),
+        fields.get("SIG_INFO", ""),
+    )
 
-    if generic_award:
+    if hunter_award:
         references = awards.setdefault(
-            generic_award,
+            hunter_award,
             AwardReferences(),
         )
 
         generic_hunter = fields.get("SIG_INFO", "").strip()
-        generic_activator = fields.get("MY_SIG_INFO", "").strip()
 
         if generic_hunter and not references.hunter:
             references.hunter = generic_hunter
+
+    # Process the generic activator fields independently.
+    activator_award = identify_generic_award(
+        fields.get("MY_SIG", ""),
+        fields.get("MY_SIG_INFO", ""),
+    )
+
+    if activator_award:
+        references = awards.setdefault(
+            activator_award,
+            AwardReferences(),
+        )
+
+        generic_activator = fields.get("MY_SIG_INFO", "").strip()
 
         if generic_activator and not references.activator:
             references.activator = generic_activator

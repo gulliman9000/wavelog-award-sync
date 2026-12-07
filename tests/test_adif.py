@@ -132,3 +132,38 @@ def test_unrelated_qso_has_no_award():
 def test_incomplete_field_raises_error():
     with pytest.raises(ValueError):
         parse_fields("<CALL:8>VK2IO")
+
+def test_generic_my_sig_identifies_pota_activator():
+    adif = (
+        "<CALL:5>VK2IO"
+        "<MY_SIG:4>POTA"
+        "<MY_SIG_INFO:7>VK-1234"
+        "<EOR>"
+    )
+
+    qso = parse_adif(adif)[0]
+    classified = classify_awards(qso)
+
+    assert "POTA" in classified.awards
+    assert classified.awards["POTA"].hunter is None
+    assert classified.awards["POTA"].activator == "VK-1234"
+
+
+def test_generic_hunter_and_activator_awards_are_independent():
+    adif = (
+        "<CALL:5>VK2IO"
+        "<SIG:4>POTA"
+        "<SIG_INFO:7>VK-1234"
+        "<MY_SIG:4>SOTA"
+        "<MY_SIG_INFO:10>VK3/VC-001"
+        "<EOR>"
+    )
+
+    qso = parse_adif(adif)[0]
+    classified = classify_awards(qso)
+
+    assert classified.awards["POTA"].hunter == "VK-1234"
+    assert classified.awards["POTA"].activator is None
+
+    assert classified.awards["SOTA"].hunter is None
+    assert classified.awards["SOTA"].activator == "VK3/VC-001"        
