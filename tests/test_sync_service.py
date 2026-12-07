@@ -1,115 +1,197 @@
 
+from datetime import date
+
 import pytest
 
-from wavelog_award_sync.database import Database
-from wavelog_award_sync.repository import AwardRepository
-from wavelog_award_sync.import_service import ADIFImportService
+from wavelog_award_sync.models import ClassifiedQSO
 from wavelog_award_sync.sync_service import SyncService
 from wavelog_award_sync.wavelog import WavelogAPIError
 
 
-SAMPLE_ADIF = """
-<CALL:5>VK2IO
-<QSO_DATE:8>20261205
-<TIME_ON:6>082000
-<BAND:3>40m
-<MODE:3>SSB
-<WWFF_REF:9>VKFF-6670
-<EOR>
-"""
-
-
 class FakeWavelogClient:
-    def __init__(self, adif=None, error=None):
-        self.adif = adif
+    def __init__(self, contacts=None, error=None):
+        self.contacts = contacts or []
         self.error = error
-        self.calls = []
+        self.calls = 0
 
-    def get_contacts_adif(self, fetchfromid=0):
-        self.calls.append(fetchfromid)
+    def get_contacts(self):
+        self.calls += 1
 
         if self.error:
             raise self.error
 
-        return self.adif
+        return self.contacts
 
 
 @pytest.fixture
-def sync_setup(tmp_path):
-    database = Database(str(tmp_path / "test.db"))
-    database.initialize()
-
-    repository = AwardRepository(database)
-    import_service = ADIFImportService(repository)
-
-    return database, import_service
-
-
-def test_sync_imports_contacts(sync_setup):
-    database, import_service = sync_setup
-    client = FakeWavelogClient(adif=SAMPLE_ADIF)
-
-    service = SyncService(client, import_service)
-
-    result = service.sync()
-
-    assert result.total == 1
-    assert result.imported == 1
-    assert result.duplicates == 0
-    assert result.conflicts == 0
-    assert client.calls == [0]
-
-
-
-def test_repeated_sync_does_not_duplicate_contacts(sync_setup):
-    database, import_service = sync_setup
-    client = FakeWavelogClient(adif=SAMPLE_ADIF)
-
-    service = SyncService(client, import_service)
-
-    first_result = service.sync()
-    second_result = service.sync()
-
-    assert first_result.imported == 1
-    assert second_result.imported == 0
-    assert second_result.duplicates == 1
-
-
-
-def test_sync_passes_fetchfromid(sync_setup):
-    database, import_service = sync_setup
-    client = FakeWavelogClient(adif="")
-
-    service = SyncService(client, import_service)
-
-    service.sync(fetchfromid=1234)
-
-    assert client.calls == [1234]
+def sample_contacts():
+    return [
+        {
+            "id": 1001,
+            "call": "VK2IO",
+            "qso_date": "2026-12-05 08:20:00",
+            "band": "40m",
+            "mode": "SSB",
+            "freq": "7144000",
+            "wwff_ref": "VKFF-6670",
+        },
+        {
+            "id": 1002,
+            "call": "VK3ABC",
+            "qso_date": "2026-12-06 09:30:00",
+            "band": "20m",
+            "mode": "FT8",
+            "freq": "14074000",
+            "sota_ref": "VK3/VC-001",
+        },
+        {
+            "id": 1003,
+            "call": "VK4XYZ",
+            "qso_date": "2026-12-07 10:15:00",
+            "band": "40m",
+            "mode": "SSB",
+            "freq": "7144000",
+            "pota_ref": "VK-1234",
+        },
+        {
+            "id": 1004,
+            "call": "VK5DEF",
+            "qso_date": "2026-11-30 12:00:00",
+            "band": "40m",
+            "mode": "SSB",
+            "freq": "7144000",
+            "wwff_ref": "VKFF-1234",
+        },
+    ]
 
 
+def test_sync_returns_classified_qsos(sample_contacts):
+    client = FakeWavelogClient(contacts=sample_contacts)
+    service = SyncService(client)
 
-def test_sync_handles_empty_adif(sync_setup):
-    database, import_service = sync_setup
-    client = FakeWavelogClient(adif="")
+    result = service.sync(
+        start_date=date(2026, 12, 5),
+        end_date=date(2026, 12, 7),
+    )
 
-    service = SyncService(client, import_service)
+    assert len(result) == 3
+    assert all(isinstance(qso, ClassifiedQSO) for qso in result)
 
-    result = service.sync()
+    assert result[0].qso.wavelog_id == 1001
+    assert result[0].awards["WWFF"].hunter == "VKFF-6670"
 
-    assert result.total == 0
-    assert result.imported == 0
-    assert result.errors == 0
+    assert result[1].qso.wavelog_id == 1002
+    assert result[1].awards["SOTA"].hunter == "VK3/VC-001"
+
+    assert result[2].qso.wavelog_id == 1003
+    assert result[2].awards["POTA"].hunter == "VK-1234"
+
+    assert client.calls == 1
 
 
+def test_sync_filters_contacts_by_date_range(sample_contacts):
+    client = FakeWavelogClient(contacts=sample_contacts)
+    service = SyncService(client)
 
-def test_wavelog_error_prevents_import(sync_setup):
-    database, import_service = sync_setup
+    result = service.sync(
+        start_date=date(2026, 12, 6),
+        end_date=date(2026, 12, 6),
+    )
+
+    assert len(result) == 1
+    assert result[0].qso.wavelog_id == 1002
+
+
+def test_sync_supports_start_date_only(sample_contacts):
+    client = FakeWavelogClient(contacts=sample_contacts)
+    service = SyncService(client)
+
+    result = service.sync(
+        start_date=date(2026, 12, 6),
+    )
+
+    assert [qso.qso.wavelog_id for qso in result] == [
+        1002,
+        1003,
+    ]
+
+
+def test_sync_supports_end_date_only(sample_contacts):
+    client = FakeWavelogClient(contacts=sample_contacts)
+    service = SyncService(client)
+
+    result = service.sync(
+        end_date=date(2026, 12, 5),
+    )
+
+    assert [qso.qso.wavelog_id for qso in result] == [
+        1001,
+        1004,
+    ]
+
+
+def test_sync_returns_empty_list_when_no_contacts_match():
+    client = FakeWavelogClient(contacts=[])
+    service = SyncService(client)
+
+    result = service.sync(
+        start_date=date(2026, 12, 5),
+        end_date=date(2026, 12, 7),
+    )
+
+    assert result == []
+
+
+def test_sync_ignores_invalid_qso_dates():
+    client = FakeWavelogClient(
+        contacts=[
+            {
+                "id": 1001,
+                "call": "VK2IO",
+                "qso_date": "invalid-date",
+                "wwff_ref": "VKFF-6670",
+            }
+        ]
+    )
+    service = SyncService(client)
+
+    result = service.sync(
+        start_date=date(2026, 12, 5),
+        end_date=date(2026, 12, 7),
+    )
+
+    assert result == []
+
+
+def test_sync_rejects_days_less_than_one():
+    client = FakeWavelogClient()
+    service = SyncService(client)
+
+    with pytest.raises(ValueError, match="days must be at least 1"):
+        service.sync(days=0)
+
+
+def test_sync_rejects_reversed_date_range():
+    client = FakeWavelogClient()
+    service = SyncService(client)
+
+    with pytest.raises(
+        ValueError,
+        match="start_date must not be after end_date",
+    ):
+        service.sync(
+            start_date=date(2026, 12, 7),
+            end_date=date(2026, 12, 5),
+        )
+
+
+def test_wavelog_error_is_propagated():
     client = FakeWavelogClient(
         error=WavelogAPIError("Connection failed")
     )
-
-    service = SyncService(client, import_service)
+    service = SyncService(client)
 
     with pytest.raises(WavelogAPIError):
         service.sync()
 
+    assert client.calls == 1

@@ -4,34 +4,40 @@ from dataclasses import dataclass, field
 
 @dataclass
 class QSO:
-    """A parsed amateur radio contact."""
+    """A contact retrieved from Wavelog API v2."""
 
-    fields: dict[str, str]
-    raw_adif: str
+    wavelog_id: int
+    fields: dict[str, object]
 
     @property
     def callsign(self) -> str:
-        return self.fields.get("CALL", "").strip().upper()
+        return str(self.fields.get("call") or "").strip().upper()
 
     @property
     def qso_date(self) -> str:
-        return self.fields.get("QSO_DATE", "").strip()
+        value = str(self.fields.get("qso_date") or "").strip()
+        return value.split(" ", 1)[0] if value else ""
 
     @property
     def time_on(self) -> str:
-        return self.fields.get("TIME_ON", "").strip()
+        value = str(self.fields.get("qso_date") or "").strip()
+
+        if " " in value:
+            return value.split(" ", 1)[1].replace(":", "")
+
+        return ""
 
     @property
     def band(self) -> str:
-        return self.fields.get("BAND", "").strip().lower()
+        return str(self.fields.get("band") or "").strip().lower()
 
     @property
     def mode(self) -> str:
-        return self.fields.get("MODE", "").strip().upper()
+        return str(self.fields.get("mode") or "").strip().upper()
 
     @property
     def frequency(self) -> str:
-        return self.fields.get("FREQ", "").strip()
+        return str(self.fields.get("freq") or "").strip()
 
 
 @dataclass

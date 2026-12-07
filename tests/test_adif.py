@@ -1,213 +1,156 @@
 
 import pytest
 
-from wavelog_award_sync.adif import parse_adif, parse_fields
-from wavelog_award_sync.awards import classify_awards
+from wavelog_award_sync.adif import (
+    create_adif_document,
+    qso_to_adif,
+)
+from wavelog_award_sync.models import QSO
 
 
-SAMPLE_ADIF = """\
-ADIF_VER:5>3.1.4
-<EOH>
-<CALL:5>VK2IO<QSO_DATE:8>20261205<TIME_ON:4>0820
-<BAND:3>40m<MODE:3>SSB<FREQ:5>7.144
-<WWFF_REF:9>VKFF-6670<EOR>
-<CALL:5>VK2IO<QSO_DATE:8>20261205<TIME_ON:4>0908
-<BAND:3>40m<MODE:3>SSB<FREQ:5>7.144
-<WWFF_REF:9>VKFF-1829<EOR>
-<CALL:5>VK2IO<QSO_DATE:8>20261205<TIME_ON:4>1009
-<BAND:3>20m<MODE:3>SSB<FREQ:6>14.207
-<WWFF_REF:9>VKFF-4319<EOR>
-<CALL:5>VK2IO<QSO_DATE:8>20261205<TIME_ON:4>1203
-<BAND:3>40m<MODE:3>SSB<FREQ:5>7.175
-<WWFF_REF:9>VKFF-2902<EOR>
-"""
+def make_qso(fields=None):
+    defaults = {
+        "call": "VK2IO",
+        "qso_date": "2026-12-07 11:33:45",
+        "band": "40m",
+        "mode": "SSB",
+        "freq": "7144000",
+        "rst_sent": "54",
+        "rst_rcvd": "55",
+        "name": "Gerard",
+        "qth": "Sydney",
+        "gridsquare": "QF56",
+        "comment": "Test contact",
+    }
 
+    if fields:
+        defaults.update(fields)
 
-def test_parse_four_sample_qsos():
-    qsos = parse_adif(SAMPLE_ADIF)
-
-    assert len(qsos) == 4
-    assert all(qso.callsign == "VK2IO" for qso in qsos)
-
-
-def test_parse_qso_fields():
-    qso = parse_adif(SAMPLE_ADIF)[0]
-
-    assert qso.qso_date == "20261205"
-    assert qso.time_on == "0820"
-    assert qso.band == "40m"
-    assert qso.mode == "SSB"
-    assert qso.frequency == "7.144"
-
-
-def test_original_adif_is_preserved():
-    qso = parse_adif(SAMPLE_ADIF)[0]
-
-    assert "<WWFF_REF:9>VKFF-6670" in qso.raw_adif
-
-
-def test_four_hunter_references():
-    qsos = parse_adif(SAMPLE_ADIF)
-
-    references = []
-
-    for qso in qsos:
-        classified = classify_awards(qso)
-        references.append(classified.awards["WWFF"].hunter)
-
-    assert references == [
-        "VKFF-6670",
-        "VKFF-1829",
-        "VKFF-4319",
-        "VKFF-2902",
-    ]
-
-
-def test_hunter_and_activator_roles_are_separate():
-    adif = (
-        "<CALL:5>VK2IO"
-        "<WWFF_REF:9>VKFF-6670"
-        "<MY_WWFF_REF:9>VKFF-1234"
-        "<EOR>"
+    return QSO(
+        wavelog_id=1234,
+        fields=defaults,
     )
 
-    qso = parse_adif(adif)[0]
-    classified = classify_awards(qso)
 
-    assert classified.awards["WWFF"].hunter == "VKFF-6670"
-    assert classified.awards["WWFF"].activator == "VKFF-1234"
+def test_qso_to_adif_generates_sota_hunter_record():
+    qso = make_qso()
 
-
-def test_multiple_awards_on_one_qso():
-    adif = (
-        "<CALL:5>VK2IO"
-        "<WWFF_REF:9>VKFF-6670"
-        "<POTA_REF:6>VK-1234"
-        "<SOTA_REF:9>VK3/VC-001"
-        "<EOR>"
+    record = qso_to_adif(
+        qso,
+        award="SOTA",
+        hunter_reference="VK2/CT-001",
     )
 
-    qso = parse_adif(adif)[0]
-    classified = classify_awards(qso)
+    assert "<CALL:5>VK2IO" in record
+    assert "<QSO_DATE:8>20261207" in record
+    assert "<TIME_ON:6>113345" in record
+    assert "<BAND:3>40m" in record
+    assert "<MODE:3>SSB" in record
+    assert "<FREQ:5>7.144" in record
+    assert "<SOTA_REF:10>VK2/CT-001" in record
+    assert record.endswith("<EOR>")
 
-    assert set(classified.awards) == {"WWFF", "POTA", "SOTA"}
 
+def test_qso_to_adif_converts_frequency_to_mhz():
+    qso = make_qso({"freq": "28075023"})
 
-def test_generic_sig_info_vkff_is_hunter():
-    adif = (
-        "<CALL:5>VK2IO"
-        "<SIG_INFO:9>VKFF-6670"
-        "<EOR>"
+    record = qso_to_adif(
+        qso,
+        award="SOTA",
+        hunter_reference="VK2/CT-001",
     )
 
-    qso = parse_adif(adif)[0]
-    classified = classify_awards(qso)
-
-    assert classified.awards["WWFF"].hunter == "VKFF-6670"
+    assert "<FREQ:9>28.075023" in record
 
 
-def test_generic_sig_identifies_pota():
-    adif = (
-        "<CALL:5>VK2IO"
-        "<SIG:4>POTA"
-        "<SIG_INFO:7>VK-1234"
-        "<EOR>"
+def test_qso_to_adif_includes_optional_fields():
+    qso = make_qso()
+
+    record = qso_to_adif(
+        qso,
+        award="SOTA",
+        hunter_reference="VK2/CT-001",
     )
 
-    qso = parse_adif(adif)[0]
-    classified = classify_awards(qso)
-
-    assert classified.awards["POTA"].hunter == "VK-1234"
-
-
-def test_unrelated_qso_has_no_award():
-    adif = "<CALL:5>VK2IO<QSO_DATE:8>20261205<EOR>"
-
-    qso = parse_adif(adif)[0]
-    classified = classify_awards(qso)
-
-    assert classified.awards == {}
+    assert "<RST_SENT:2>54" in record
+    assert "<RST_RCVD:2>55" in record
+    assert "<NAME:6>Gerard" in record
+    assert "<QTH:6>Sydney" in record
+    assert "<GRIDSQUARE:4>QF56" in record
+    assert "<COMMENT:12>Test contact" in record
 
 
-def test_incomplete_field_raises_error():
-    with pytest.raises(ValueError):
-        parse_fields("<CALL:8>VK2IO")
+def test_qso_to_adif_omits_empty_optional_fields():
+    qso = make_qso({
+        "rst_sent": "",
+        "rst_rcvd": None,
+        "name": "",
+        "qth": "",
+        "gridsquare": "",
+        "comment": "",
+    })
 
-def test_generic_my_sig_identifies_pota_activator():
-    adif = (
-        "<CALL:5>VK2IO"
-        "<MY_SIG:4>POTA"
-        "<MY_SIG_INFO:7>VK-1234"
-        "<EOR>"
+    record = qso_to_adif(
+        qso,
+        award="SOTA",
+        hunter_reference="VK2/CT-001",
     )
 
-    qso = parse_adif(adif)[0]
-    classified = classify_awards(qso)
-
-    assert "POTA" in classified.awards
-    assert classified.awards["POTA"].hunter is None
-    assert classified.awards["POTA"].activator == "VK-1234"
-
-
-def test_generic_hunter_and_activator_awards_are_independent():
-    adif = (
-        "<CALL:5>VK2IO"
-        "<SIG:4>POTA"
-        "<SIG_INFO:7>VK-1234"
-        "<MY_SIG:4>SOTA"
-        "<MY_SIG_INFO:10>VK3/VC-001"
-        "<EOR>"
-    )
-
-    qso = parse_adif(adif)[0]
-    classified = classify_awards(qso)
-
-    assert classified.awards["POTA"].hunter == "VK-1234"
-    assert classified.awards["POTA"].activator is None
-
-    assert classified.awards["SOTA"].hunter is None
-    assert classified.awards["SOTA"].activator == "VK3/VC-001"        
+    assert "RST_SENT" not in record
+    assert "RST_RCVD" not in record
+    assert "NAME" not in record
+    assert "QTH" not in record
+    assert "GRIDSQUARE" not in record
+    assert "COMMENT" not in record
 
 
-def test_explicit_hunter_reference_takes_precedence():
-    adif = (
-        "<CALL:5>VK2IO"
-        "<WWFF_REF:9>VKFF-6670"
-        "<SIG:4>WWFF"
-        "<SIG_INFO:9>VKFF-1829"
-        "<EOR>"
-    )
-
-    qso = parse_adif(adif)[0]
-    classified = classify_awards(qso)
-
-    assert classified.awards["WWFF"].hunter == "VKFF-6670"
+def test_qso_to_adif_rejects_unsupported_award():
+    with pytest.raises(ValueError, match="Unsupported award"):
+        qso_to_adif(
+            make_qso(),
+            award="UNKNOWN",
+            hunter_reference="TEST",
+        )
 
 
-def test_explicit_activator_reference_takes_precedence():
-    adif = (
-        "<CALL:5>VK2IO"
-        "<MY_WWFF_REF:9>VKFF-1234"
-        "<MY_SIG:4>WWFF"
-        "<MY_SIG_INFO:9>VKFF-5678"
-        "<EOR>"
-    )
-
-    qso = parse_adif(adif)[0]
-    classified = classify_awards(qso)
-
-    assert classified.awards["WWFF"].activator == "VKFF-1234"
+def test_qso_to_adif_rejects_empty_hunter_reference():
+    with pytest.raises(ValueError, match="must not be empty"):
+        qso_to_adif(
+            make_qso(),
+            award="SOTA",
+            hunter_reference="",
+        )
 
 
-def test_award_without_reference_is_not_classified():
-    adif = (
-        "<CALL:5>VK2IO"
-        "<SIG:4>POTA"
-        "<MY_SIG:4>SOTA"
-        "<EOR>"
-    )
+def test_qso_to_adif_rejects_invalid_frequency():
+    qso = make_qso({"freq": "not-a-frequency"})
 
-    qso = parse_adif(adif)[0]
-    classified = classify_awards(qso)
+    with pytest.raises(ValueError, match="Invalid Wavelog frequency"):
+        qso_to_adif(
+            qso,
+            award="SOTA",
+            hunter_reference="VK2/CT-001",
+        )
 
-    assert classified.awards == {}
+
+def test_qso_to_adif_rejects_invalid_datetime():
+    qso = make_qso({"qso_date": "not-a-date"})
+
+    with pytest.raises(ValueError, match="Invalid Wavelog QSO date/time"):
+        qso_to_adif(
+            qso,
+            award="SOTA",
+            hunter_reference="VK2/CT-001",
+        )
+
+
+def test_create_adif_document_generates_header_and_records():
+    document = create_adif_document([
+        "<CALL:5>VK2IO<EOR>",
+        "<CALL:5>VK3ABC<EOR>",
+    ])
+
+    assert "<ADIF_VER:5>3.1.4" in document
+    assert "<PROGRAMID:18>Wavelog Award Sync" in document
+    assert "<EOH>" in document
+    assert document.count("<EOR>") == 2

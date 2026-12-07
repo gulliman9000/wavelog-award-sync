@@ -9,7 +9,7 @@ class WavelogAPIError(Exception):
 
 
 class WavelogClient:
-    """Read-only client for retrieving contacts from Wavelog."""
+    """Read-only client for retrieving contacts from Wavelog API v2."""
 
     def __init__(
         self,
@@ -20,66 +20,105 @@ class WavelogClient:
         self.timeout = timeout
 
         self.endpoint = (
-            f"{settings.wavelog_url}/index.php/api/get_contacts_adif"
+            f"{settings.wavelog_url}/index.php/api/v2/qso"
         )
 
-    def get_contacts_adif(
-        self,
-        fetchfromid: int = 0,
-    ) -> str:
-        """Retrieve contacts from Wavelog as an ADIF document."""
-
-        if (
-            not isinstance(fetchfromid, int)
-            or isinstance(fetchfromid, bool)
-            or fetchfromid < 0
-        ):
-            raise ValueError(
-                "fetchfromid must be a non-negative integer."
-            )
-
-        payload = {
-            "key": self.settings.wavelog_api_key,
-            "station_id": self.settings.wavelog_station_id,
-            "fetchfromid": fetchfromid,
+        self.headers = {
+            "Authorization": (
+                f"Bearer {settings.wavelog_api_v2_token}"
+            ),
+            "Accept": "application/json",
         }
 
-        try:
-            response = requests.post(
-                self.endpoint,
-                json=payload,
-                timeout=self.timeout,
-            )
+    def get_contacts(self) -> list[dict]:
+        """Retrieve all contacts from Wavelog as JSON records."""
 
-            response.raise_for_status()
+        page = 1
+        contacts = []
+        seen_ids = set()
 
-        except requests.exceptions.RequestException as exc:
-            raise WavelogAPIError(
-                "Unable to retrieve contacts from Wavelog."
-            ) from exc
+        while True:
+            params = {
+                "station_id": self.settings.wavelog_station_id,
+                "page": page,
+                "per_page": 5000,
+            }
 
-        try:
-            result = response.json()
-        except ValueError as exc:
-            raise WavelogAPIError(
-                "Wavelog returned an invalid JSON response."
-            ) from exc
+            try:
+                response = requests.get(
+                    self.endpoint,
+                    headers=self.headers,
+                    params=params,
+                    timeout=self.timeout,
+                )
 
-        if not isinstance(result, dict):
-            raise WavelogAPIError(
-                "Wavelog returned an unexpected response format."
-            )
+                response.raise_for_status()
 
-        if "adif" not in result:
-            raise WavelogAPIError(
-                "Wavelog response does not contain an ADIF field."
-            )
+            except requests.exceptions.RequestException as exc:
+                raise WavelogAPIError(
+                    "Unable to retrieve contacts from Wavelog."
+                ) from exc
 
-        adif = result["adif"]
+            try:
+                result = response.json()
+            except ValueError as exc:
+                raise WavelogAPIError(
+                    "Wavelog returned an invalid JSON response."
+                ) from exc
 
-        if not isinstance(adif, str):
-            raise WavelogAPIError(
-                "Wavelog returned an invalid ADIF value."
-            )
+            if not isinstance(result, dict):
+                raise WavelogAPIError(
+                    "Wavelog returned an unexpected response format."
+                )
 
-        return adif
+            data = result.get("data")
+            meta = result.get("meta")
+
+            if not isinstance(data, list) or not isinstance(meta, dict):
+                raise WavelogAPIError(
+                    "Wavelog response is missing contact data or metadata."
+                )
+
+            has_more = meta.get("has_more")
+
+            if not isinstance(has_more, bool):
+                raise WavelogAPIError(
+                    "Wavelog returned invalid pagination metadata."
+                )
+
+            for contact in data:
+                if not isinstance(contact, dict):
+                    raise WavelogAPIError(
+                        "Wavelog returned an invalid QSO record."
+                    )
+
+                qso_id = contact.get("id")
+
+                if (
+                    not isinstance(qso_id, int)
+                    or isinstance(qso_id, bool)
+                    or qso_id <= 0
+                ):
+                    raise WavelogAPIError(
+                        "Wavelog returned a QSO with an invalid ID."
+                    )
+
+                if qso_id in seen_ids:
+                    raise WavelogAPIError(
+                        "Wavelog returned a duplicate QSO ID."
+                    )
+
+                seen_ids.add(qso_id)
+                contacts.append(contact)
+
+            if not has_more:
+                break
+
+            if not data:
+                raise WavelogAPIError(
+                    "Wavelog indicated more pages but returned no QSOs."
+                )
+
+            page += 1
+
+        return contacts

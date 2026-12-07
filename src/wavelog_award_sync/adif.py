@@ -1,73 +1,118 @@
 
-import re
+from decimal import Decimal, InvalidOperation
 
 from .models import QSO
 
 
-FIELD_TAG = re.compile(r"<([^<>]+)>", re.IGNORECASE)
-RECORD_END = re.compile(r"<EOR\s*>", re.IGNORECASE)
-HEADER_END = re.compile(r"<EOH\s*>", re.IGNORECASE)
+def _adif_field(name: str, value: object) -> str:
+    """Format one ADIF field using its character length."""
+
+    if value is None:
+        return ""
+
+    value = str(value).strip()
+
+    if not value:
+        return ""
+
+    return f"<{name}:{len(value)}>{value}"
 
 
-def parse_fields(record: str) -> dict[str, str]:
-    """Parse ADIF fields using their declared lengths."""
-    fields = {}
+def _frequency_mhz(value: str) -> str:
+    """Convert Wavelog frequency in Hz to ADIF MHz."""
 
-    for match in FIELD_TAG.finditer(record):
-        descriptor = match.group(1).strip()
-        parts = descriptor.split(":")
+    if not value:
+        return ""
 
-        # Ignore structural tags and unsupported descriptors.
-        if len(parts) < 2 or not parts[1].isdigit():
-            continue
+    try:
+        frequency = Decimal(value) / Decimal("1000000")
+    except InvalidOperation as exc:
+        raise ValueError(
+            f"Invalid Wavelog frequency: {value}"
+        ) from exc
 
-        name = parts[0].strip().upper()
-        length = int(parts[1])
-
-        if not name:
-            continue
-
-        value_start = match.end()
-        value_end = value_start + length
-
-        if value_end > len(record):
-            raise ValueError(
-                f"ADIF field {name} declares {length} characters, "
-                "but the value is incomplete."
-            )
-
-        fields[name] = record[value_start:value_end].strip()
-
-    return fields
+    return format(frequency.normalize(), "f")
 
 
-def parse_adif(adif: str) -> list[QSO]:
-    """Parse an ADIF document into individual QSOs."""
-    if not isinstance(adif, str):
-        raise TypeError("ADIF input must be a string.")
+def _qso_datetime(value: str) -> tuple[str, str]:
+    """Convert Wavelog QSO timestamp to ADIF date and time."""
 
-    # Remove the ADIF header, if present.
-    header_match = HEADER_END.search(adif)
+    from datetime import datetime
 
-    if header_match:
-        adif = adif[header_match.end():]
+    try:
+        timestamp = datetime.strptime(
+            value.strip(),
+            "%Y-%m-%d %H:%M:%S",
+        )
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid Wavelog QSO date/time: {value}"
+        ) from exc
 
-    qsos = []
+    return (
+        timestamp.strftime("%Y%m%d"),
+        timestamp.strftime("%H%M%S"),
+    )
 
-    for record in RECORD_END.split(adif):
-        record = record.strip()
 
-        if not record:
-            continue
+def qso_to_adif(
+    qso: QSO,
+    award: str,
+    hunter_reference: str,
+) -> str:
+    """Convert a Wavelog QSO into an ADIF record."""
 
-        fields = parse_fields(record)
+    award = award.strip().upper()
 
-        if fields:
-            qsos.append(
-                QSO(
-                    fields=fields,
-                    raw_adif=record,
-                )
-            )
+    reference_fields = {
+        "SOTA": "SOTA_REF",
+        "POTA": "POTA_REF",
+        "WWFF": "SIG_INFO",
+    }
 
-    return qsos
+    if award not in reference_fields:
+        raise ValueError(f"Unsupported award: {award}")
+
+    if not hunter_reference or not hunter_reference.strip():
+        raise ValueError("Hunter reference must not be empty.")
+
+    fields = qso.fields
+
+    qso_date, time_on = _qso_datetime(
+        str(fields.get("qso_date") or "")
+    )
+
+    record_fields = [
+        ("CALL", qso.callsign),
+        ("QSO_DATE", qso_date),
+        ("TIME_ON", time_on),
+        ("BAND", qso.band),
+        ("MODE", qso.mode),
+        ("FREQ", _frequency_mhz(qso.frequency)),
+        ("SUBMODE", fields.get("submode")),
+        ("RST_SENT", fields.get("rst_sent")),
+        ("RST_RCVD", fields.get("rst_rcvd")),
+        ("NAME", fields.get("name")),
+        ("QTH", fields.get("qth")),
+        ("GRIDSQUARE", fields.get("gridsquare")),
+        ("COMMENT", fields.get("comment")),
+        (reference_fields[award], hunter_reference.strip().upper()),
+    ]
+
+    return "".join(
+        _adif_field(name, value)
+        for name, value in record_fields
+    ) + "<EOR>"
+
+
+def create_adif_document(records: list[str]) -> str:
+    """Create a complete ADIF 3.1.4 document."""
+
+    header = (
+        "ADIF Export\n"
+        "<ADIF_VER:5>3.1.4\n"
+        "<PROGRAMID:18>Wavelog Award Sync\n"
+        "<EOH>\n"
+    )
+
+    return header + "".join(f"{record}\n" for record in records)

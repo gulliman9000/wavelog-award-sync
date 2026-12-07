@@ -3,9 +3,9 @@ from .models import QSO, AwardReferences, ClassifiedQSO
 
 
 AWARD_FIELDS = {
-    "WWFF": ("WWFF_REF", "MY_WWFF_REF"),
-    "POTA": ("POTA_REF", "MY_POTA_REF"),
-    "SOTA": ("SOTA_REF", "MY_SOTA_REF"),
+    "WWFF": "wwff_ref",
+    "POTA": "pota_ref",
+    "SOTA": "sota_ref",
 }
 
 GENERIC_AWARD_NAMES = {
@@ -16,9 +16,10 @@ GENERIC_AWARD_NAMES = {
 
 
 def identify_generic_award(sig: str, sig_info: str) -> str | None:
-    """Identify an award from a generic ADIF SIG/SIG_INFO pair."""
-    sig = sig.strip().upper()
-    sig_info = sig_info.strip().upper()
+    """Identify an award from a generic SIG/SIG_INFO pair."""
+
+    sig = str(sig or "").strip().upper()
+    sig_info = str(sig_info or "").strip().upper()
 
     if sig in GENERIC_AWARD_NAMES:
         return GENERIC_AWARD_NAMES[sig]
@@ -31,30 +32,29 @@ def identify_generic_award(sig: str, sig_info: str) -> str | None:
 
 def classify_awards(qso: QSO) -> ClassifiedQSO:
     """
-    Identify award references and their roles.
+    Identify hunter award references from a Wavelog JSON QSO.
 
     Explicit award-specific fields are processed first.
-    Generic SIG/SIG_INFO fields identify hunter references.
-    Generic MY_SIG/MY_SIG_INFO fields identify activator references.
+    Generic SIG/SIG_INFO fields provide a fallback.
     """
+
     fields = qso.fields
     awards: dict[str, AwardReferences] = {}
 
-    # Process explicit award-specific fields.
-    for award, (hunter_field, activator_field) in AWARD_FIELDS.items():
-        hunter = fields.get(hunter_field, "").strip() or None
-        activator = fields.get(activator_field, "").strip() or None
+    # Process explicit award-specific hunter fields.
+    for award, field_name in AWARD_FIELDS.items():
+        reference = str(fields.get(field_name) or "").strip() or None
 
-        if hunter or activator:
-            awards[award] = AwardReferences(
-                hunter=hunter,
-                activator=activator,
-            )
+        if reference:
+            awards[award] = AwardReferences(hunter=reference)
 
     # Process generic hunter fields.
-    hunter_reference = fields.get("SIG_INFO", "").strip()
+    hunter_reference = str(
+        fields.get("sig_info") or ""
+    ).strip()
+
     hunter_award = identify_generic_award(
-        fields.get("SIG", ""),
+        str(fields.get("sig") or ""),
         hunter_reference,
     )
 
@@ -66,21 +66,5 @@ def classify_awards(qso: QSO) -> ClassifiedQSO:
 
         if not references.hunter:
             references.hunter = hunter_reference
-
-    # Process generic activator fields independently.
-    activator_reference = fields.get("MY_SIG_INFO", "").strip()
-    activator_award = identify_generic_award(
-        fields.get("MY_SIG", ""),
-        activator_reference,
-    )
-
-    if activator_award and activator_reference:
-        references = awards.setdefault(
-            activator_award,
-            AwardReferences(),
-        )
-
-        if not references.activator:
-            references.activator = activator_reference
 
     return ClassifiedQSO(qso=qso, awards=awards)

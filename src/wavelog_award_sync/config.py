@@ -2,6 +2,7 @@
 import os
 from dataclasses import dataclass
 from pathlib import Path
+
 from .env_loader import load_env_file
 
 
@@ -10,7 +11,7 @@ class Settings:
     """Application configuration."""
 
     wavelog_url: str
-    wavelog_api_key: str
+    wavelog_api_v2_token: str
     wavelog_station_id: str
     database_path: str
 
@@ -23,7 +24,9 @@ class Settings:
 
         required = {
             "WAVELOG_URL": os.getenv("WAVELOG_URL"),
-            "WAVELOG_API_KEY": os.getenv("WAVELOG_API_KEY"),
+            "WAVELOG_API_V2_TOKEN": os.getenv(
+                "WAVELOG_API_V2_TOKEN"
+            ),
             "WAVELOG_STATION_ID": os.getenv("WAVELOG_STATION_ID"),
         }
 
@@ -47,7 +50,7 @@ class Settings:
 
         database_path = os.getenv(
             "DATABASE_PATH",
-            "./data/awards.db",
+            "./data/awards_v2.db",
         ).strip()
 
         if not database_path:
@@ -55,7 +58,9 @@ class Settings:
 
         return cls(
             wavelog_url=wavelog_url,
-            wavelog_api_key=required["WAVELOG_API_KEY"].strip(),
+            wavelog_api_v2_token=required[
+                "WAVELOG_API_V2_TOKEN"
+            ].strip(),
             wavelog_station_id=required["WAVELOG_STATION_ID"].strip(),
             database_path=database_path,
         )

@@ -1,260 +1,154 @@
 
 from wavelog_award_sync.database import Database
-from wavelog_award_sync.status import get_database_status
+from wavelog_award_sync.repository import AwardRepository
 
 
-def make_database(tmp_path):
-    db = Database(tmp_path / "test_status.db")
-    db.initialize()
-    return db
+def make_repository(tmp_path):
+    database = Database(tmp_path / "test_status.db")
+    database.initialize()
+    return AwardRepository(database)
 
 
-def test_empty_database_status(tmp_path):
-    db = make_database(tmp_path)
+def test_empty_submission_status(tmp_path):
+    repository = make_repository(tmp_path)
 
-    status = get_database_status(db)
+    batches = repository.list_submission_batches()
 
-    assert status.total_qsos == 0
-    assert status.hunter_references == {
-        "WWFF": 0,
-        "POTA": 0,
-        "SOTA": 0,
-    }
-    assert status.activator_references == {
-        "WWFF": 0,
-        "POTA": 0,
-        "SOTA": 0,
-    }
-    assert status.activations == {
-        "WWFF": 0,
-        "POTA": 0,
-        "SOTA": 0,
-    }
-    assert status.submission_batches == {
-        "WWFF": {},
-        "POTA": {},
-        "SOTA": {},
-    }
+    assert batches == []
 
 
-def test_counts_hunter_and_activator_references(tmp_path):
-    db = make_database(tmp_path)
+def test_status_lists_submission_batches(tmp_path):
+    repository = make_repository(tmp_path)
 
-    with db.session() as connection:
-        connection.execute(
-            """
-            INSERT INTO qsos (
-                callsign, qso_date, time_on, band, mode, raw_adif
-            )
-            VALUES ('VK2ABC', '20261201', '1000', '40m', 'SSB', '<EOR>')
-            """
-        )
+    repository.create_submission_batch(
+        award="SOTA",
+        destination="Manual ADIF Export",
+        status="draft",
+    )
+    repository.create_submission_batch(
+        award="WWFF",
+        destination="WWFF",
+        status="exported",
+    )
 
-        qso_id = connection.execute(
-            "SELECT id FROM qsos"
-        ).fetchone()["id"]
+    batches = repository.list_submission_batches()
 
-        connection.executemany(
-            """
-            INSERT INTO award_references (
-                qso_id, award, hunter_reference, activator_reference
-            )
-            VALUES (?, ?, ?, ?)
-            """,
-            [
-                (qso_id, "WWFF", "VKFF-1234", None),
-                (qso_id, "POTA", "VK-1234", "VK-5678"),
-                (qso_id, "SOTA", None, "VK3/XX-001"),
-            ],
-        )
-
-    status = get_database_status(db)
-
-    assert status.hunter_references == {
-        "WWFF": 1,
-        "POTA": 1,
-        "SOTA": 0,
-    }
-    assert status.activator_references == {
-        "WWFF": 0,
-        "POTA": 1,
-        "SOTA": 1,
+    assert len(batches) == 2
+    assert {batch["award"] for batch in batches} == {
+        "SOTA",
+        "WWFF",
     }
 
 
-def test_counts_activations_by_award(tmp_path):
-    db = make_database(tmp_path)
+def test_status_filters_by_award(tmp_path):
+    repository = make_repository(tmp_path)
 
-    with db.session() as connection:
-        connection.executemany(
-            """
-            INSERT INTO activations (
-                award, reference, start_date
-            )
-            VALUES (?, ?, ?)
-            """,
-            [
-                ("WWFF", "VKFF-1234", "20261201"),
-                ("WWFF", "VKFF-5678", "20261202"),
-                ("POTA", "VK-1234", "20261201"),
-            ],
-        )
+    repository.create_submission_batch(
+        "SOTA",
+        "Manual ADIF Export",
+    )
+    repository.create_submission_batch(
+        "WWFF",
+        "WWFF",
+    )
 
-    status = get_database_status(db)
+    batches = repository.list_submission_batches(award="SOTA")
 
-    assert status.activations == {
-        "WWFF": 2,
-        "POTA": 1,
-        "SOTA": 0,
-    }
+    assert len(batches) == 1
+    assert batches[0]["award"] == "SOTA"
 
 
-def test_counts_submission_batches_by_award_and_status(tmp_path):
-    db = make_database(tmp_path)
+def test_status_filters_by_destination(tmp_path):
+    repository = make_repository(tmp_path)
 
-    with db.session() as connection:
-        connection.executemany(
-            """
-            INSERT INTO submission_batches (
-                award, destination, status
-            )
-            VALUES (?, ?, ?)
-            """,
-            [
-                ("WWFF", "WWFF", "draft"),
-                ("WWFF", "WWFF", "submitted"),
-                ("POTA", "POTA", "failed"),
-                ("POTA", "POTA", "draft"),
-            ],
-        )
+    repository.create_submission_batch(
+        "SOTA",
+        "Manual ADIF Export",
+    )
+    repository.create_submission_batch(
+        "SOTA",
+        "Parks and Peaks",
+    )
 
-    status = get_database_status(db)
+    batches = repository.list_submission_batches(
+        destination="Parks and Peaks",
+    )
 
-    assert status.submission_batches == {
-        "WWFF": {
-            "draft": 1,
-            "submitted": 1,
-        },
-        "POTA": {
-            "draft": 1,
-            "failed": 1,
-        },
-        "SOTA": {},
-    }
+    assert len(batches) == 1
+    assert batches[0]["destination"] == "Parks and Peaks"
 
 
-def test_status_reports_total_qsos(tmp_path):
-    db = make_database(tmp_path)
+def test_status_displays_batch_status_changes(tmp_path):
+    repository = make_repository(tmp_path)
 
-    with db.session() as connection:
-        connection.executemany(
-            """
-            INSERT INTO qsos (
-                callsign, qso_date, time_on, band, mode, raw_adif
-            )
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            [
-                ("VK2ABC", "20261201", "1000", "40m", "SSB", "<EOR>"),
-                ("VK3XYZ", "20261201", "1015", "20m", "FT8", "<EOR>"),
-                ("VK4DEF", "20261202", "1100", "15m", "FT8", "<EOR>"),
-            ],
-        )
+    batch_id = repository.create_submission_batch(
+        "SOTA",
+        "Manual ADIF Export",
+    )
 
-    status = get_database_status(db)
+    repository.update_submission_batch_status(
+        batch_id,
+        "exported",
+    )
 
-    assert status.total_qsos == 3
+    batch = repository.get_submission_batch(batch_id)
+
+    assert batch["status"] == "exported"
+    assert batch["exported_at"] is not None
+    assert batch["submitted_at"] is None
 
 
 def test_status_does_not_modify_database(tmp_path):
-    db = make_database(tmp_path)
+    repository = make_repository(tmp_path)
 
-    with db.session() as connection:
-        connection.execute(
-            """
-            INSERT INTO qsos (
-                callsign, qso_date, time_on, band, mode, raw_adif
-            )
-            VALUES ('VK2ABC', '20261201', '1000', '40m', 'SSB', '<EOR>')
-            """
-        )
+    batch_id = repository.create_submission_batch(
+        "SOTA",
+        "Manual ADIF Export",
+    )
+    repository.add_submission_item(batch_id, 1234)
 
-    get_database_status(db)
+    before = repository.get_submission_batch(batch_id)
+    before_items = repository.get_previously_exported_qso_ids(
+        "SOTA",
+        "Manual ADIF Export",
+    )
 
-    with db.session() as connection:
-        count = connection.execute(
-            "SELECT COUNT(*) FROM qsos"
-        ).fetchone()[0]
+    repository.list_submission_batches()
 
-    assert count == 1
+    after = repository.get_submission_batch(batch_id)
+    after_items = repository.get_previously_exported_qso_ids(
+        "SOTA",
+        "Manual ADIF Export",
+    )
 
-
-
-def test_counts_assigned_and_unassigned_activator_references(tmp_path):
-    db = make_database(tmp_path)
-
-    with db.session() as connection:
-        connection.execute(
-            """
-            INSERT INTO qsos (
-                callsign, qso_date, time_on, band, mode, raw_adif
-            )
-            VALUES ('VK2ABC', '20261201', '1000', '40m', 'SSB', '<EOR>')
-            """
-        )
-
-        qso_id = connection.execute(
-            "SELECT id FROM qsos"
-        ).fetchone()["id"]
-
-        activation_cursor = connection.execute(
-            """
-            INSERT INTO activations (award, reference, start_date)
-            VALUES ('WWFF', 'VKFF-1234', '20261201')
-            """
-        )
-        activation_id = activation_cursor.lastrowid
-
-        connection.executemany(
-            """
-            INSERT INTO award_references (
-                qso_id, award, activator_reference, activation_id
-            )
-            VALUES (?, ?, ?, ?)
-            """,
-            [
-                (qso_id, "WWFF", "VKFF-1234", activation_id),
-                (qso_id, "POTA", "VK-1234", None),
-                (qso_id, "SOTA", "VK3/XX-001", None),
-            ],
-        )
-
-    status = get_database_status(db)
-
-    assert status.assigned_activator_references == {
-        "WWFF": 1,
-        "POTA": 0,
-        "SOTA": 0,
-    }
-    assert status.unassigned_activator_references == {
-        "WWFF": 0,
-        "POTA": 1,
-        "SOTA": 1,
-    }
+    assert after["status"] == before["status"]
+    assert after["created_at"] == before["created_at"]
+    assert after_items == before_items == set()
 
 
-def test_empty_database_has_zero_assignment_counts(tmp_path):
-    db = make_database(tmp_path)
+def test_status_includes_submission_batch_items(tmp_path):
+    repository = make_repository(tmp_path)
 
-    status = get_database_status(db)
+    batch_id = repository.create_submission_batch(
+        "SOTA",
+        "Manual ADIF Export",
+    )
 
-    assert status.assigned_activator_references == {
-        "WWFF": 0,
-        "POTA": 0,
-        "SOTA": 0,
-    }
-    assert status.unassigned_activator_references == {
-        "WWFF": 0,
-        "POTA": 0,
-        "SOTA": 0,
-    }
+    assert repository.add_submission_item(batch_id, 1234)
+    assert repository.add_submission_item(batch_id, 5678)
+
+    exported_ids = repository.get_previously_exported_qso_ids(
+        "SOTA",
+        "Manual ADIF Export",
+    )
+
+    assert exported_ids == set()
+
+    repository.update_submission_batch_status(batch_id, "exported")
+
+    exported_ids = repository.get_previously_exported_qso_ids(
+        "SOTA",
+        "Manual ADIF Export",
+    )
+
+    assert exported_ids == {1234, 5678}

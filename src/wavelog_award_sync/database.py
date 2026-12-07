@@ -16,130 +16,45 @@ SELECT 1
 WHERE NOT EXISTS (SELECT 1 FROM schema_version);
 
 
-CREATE TABLE IF NOT EXISTS qsos (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    callsign TEXT NOT NULL,
-    qso_date TEXT NOT NULL,
-    time_on TEXT NOT NULL,
-    band TEXT NOT NULL,
-    mode TEXT NOT NULL,
-    frequency TEXT,
-    raw_adif TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (
-        strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-    ),
-    updated_at TEXT NOT NULL DEFAULT (
-        strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-    )
-);
-
-
-CREATE TABLE IF NOT EXISTS activations (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    award TEXT NOT NULL CHECK (award IN ('WWFF', 'POTA', 'SOTA')),
-    reference TEXT NOT NULL,
-    start_date TEXT NOT NULL,
-    end_date TEXT,
-    station_callsign TEXT,
-    notes TEXT,
-    created_at TEXT NOT NULL DEFAULT (
-        strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-    )
-);
-
-
-CREATE TABLE IF NOT EXISTS award_references (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    qso_id INTEGER NOT NULL,
-    award TEXT NOT NULL CHECK (award IN ('WWFF', 'POTA', 'SOTA')),
-    hunter_reference TEXT,
-    activator_reference TEXT,
-    activation_id INTEGER,
-    created_at TEXT NOT NULL DEFAULT (
-        strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-    ),
-    updated_at TEXT NOT NULL DEFAULT (
-        strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-    ),
-
-    FOREIGN KEY (qso_id) REFERENCES qsos(id) ON DELETE CASCADE,
-    FOREIGN KEY (activation_id) REFERENCES activations(id)
-        ON DELETE SET NULL,
-
-    UNIQUE (qso_id, award),
-
-    CHECK (
-        hunter_reference IS NOT NULL
-        OR activator_reference IS NOT NULL
-    )
-);
-
-
-CREATE TABLE IF NOT EXISTS qso_sources (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    qso_id INTEGER NOT NULL,
-    source TEXT NOT NULL,
-    source_record_id TEXT,
-    imported_at TEXT NOT NULL DEFAULT (
-        strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-    ),
-
-    FOREIGN KEY (qso_id) REFERENCES qsos(id) ON DELETE CASCADE,
-
-    UNIQUE (source, source_record_id)
-);
-
-
 CREATE TABLE IF NOT EXISTS submission_batches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     award TEXT NOT NULL CHECK (award IN ('WWFF', 'POTA', 'SOTA')),
     destination TEXT NOT NULL,
-    activation_id INTEGER,
     status TEXT NOT NULL DEFAULT 'draft'
         CHECK (status IN ('draft', 'exported', 'submitted', 'failed')),
     created_at TEXT NOT NULL DEFAULT (
         strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
     ),
+    exported_at TEXT,
     submitted_at TEXT,
     external_id TEXT,
-    notes TEXT,
-
-    FOREIGN KEY (activation_id) REFERENCES activations(id)
-        ON DELETE SET NULL
+    notes TEXT
 );
 
 
 CREATE TABLE IF NOT EXISTS submission_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     batch_id INTEGER NOT NULL,
-    award_reference_id INTEGER NOT NULL,
+    wavelog_qso_id INTEGER NOT NULL,
     created_at TEXT NOT NULL DEFAULT (
         strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
     ),
 
     FOREIGN KEY (batch_id) REFERENCES submission_batches(id)
         ON DELETE CASCADE,
-    FOREIGN KEY (award_reference_id)
-        REFERENCES award_references(id) ON DELETE CASCADE,
 
-    UNIQUE (batch_id, award_reference_id)
+    UNIQUE (batch_id, wavelog_qso_id)
 );
 
 
-CREATE INDEX IF NOT EXISTS idx_qsos_callsign_date
-    ON qsos (callsign, qso_date);
-
-CREATE INDEX IF NOT EXISTS idx_qsos_date
-    ON qsos (qso_date);
-
-CREATE INDEX IF NOT EXISTS idx_award_references_award
-    ON award_references (award);
-
-CREATE INDEX IF NOT EXISTS idx_activations_award_reference
-    ON activations (award, reference);
-
 CREATE INDEX IF NOT EXISTS idx_submission_batches_status
     ON submission_batches (status);
+
+CREATE INDEX IF NOT EXISTS idx_submission_batches_award_destination
+    ON submission_batches (award, destination);
+
+CREATE INDEX IF NOT EXISTS idx_submission_items_wavelog_qso_id
+    ON submission_items (wavelog_qso_id);
 """
 
 
@@ -172,6 +87,7 @@ class Database:
             connection.commit()
         finally:
             connection.close()
+
     @contextmanager
     def session(self) -> Iterator[sqlite3.Connection]:
         """Provide a connection that commits or rolls back and always closes."""
