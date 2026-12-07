@@ -23,7 +23,6 @@ def identify_generic_award(sig: str, sig_info: str) -> str | None:
     if sig in GENERIC_AWARD_NAMES:
         return GENERIC_AWARD_NAMES[sig]
 
-    # VKFF is a WWFF reference prefix.
     if sig_info.startswith(("VKFF-", "WWFF-")):
         return "WWFF"
 
@@ -52,38 +51,36 @@ def classify_awards(qso: QSO) -> ClassifiedQSO:
                 activator=activator,
             )
 
-    # Process the generic hunter fields.
+    # Process generic hunter fields.
+    hunter_reference = fields.get("SIG_INFO", "").strip()
     hunter_award = identify_generic_award(
         fields.get("SIG", ""),
-        fields.get("SIG_INFO", ""),
+        hunter_reference,
     )
 
-    if hunter_award:
+    if hunter_award and hunter_reference:
         references = awards.setdefault(
             hunter_award,
             AwardReferences(),
         )
 
-        generic_hunter = fields.get("SIG_INFO", "").strip()
+        if not references.hunter:
+            references.hunter = hunter_reference
 
-        if generic_hunter and not references.hunter:
-            references.hunter = generic_hunter
-
-    # Process the generic activator fields independently.
+    # Process generic activator fields independently.
+    activator_reference = fields.get("MY_SIG_INFO", "").strip()
     activator_award = identify_generic_award(
         fields.get("MY_SIG", ""),
-        fields.get("MY_SIG_INFO", ""),
+        activator_reference,
     )
 
-    if activator_award:
+    if activator_award and activator_reference:
         references = awards.setdefault(
             activator_award,
             AwardReferences(),
         )
 
-        generic_activator = fields.get("MY_SIG_INFO", "").strip()
-
-        if generic_activator and not references.activator:
-            references.activator = generic_activator
+        if not references.activator:
+            references.activator = activator_reference
 
     return ClassifiedQSO(qso=qso, awards=awards)

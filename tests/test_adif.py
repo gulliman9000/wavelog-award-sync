@@ -167,3 +167,47 @@ def test_generic_hunter_and_activator_awards_are_independent():
 
     assert classified.awards["SOTA"].hunter is None
     assert classified.awards["SOTA"].activator == "VK3/VC-001"        
+
+
+def test_explicit_hunter_reference_takes_precedence():
+    adif = (
+        "<CALL:5>VK2IO"
+        "<WWFF_REF:9>VKFF-6670"
+        "<SIG:4>WWFF"
+        "<SIG_INFO:9>VKFF-1829"
+        "<EOR>"
+    )
+
+    qso = parse_adif(adif)[0]
+    classified = classify_awards(qso)
+
+    assert classified.awards["WWFF"].hunter == "VKFF-6670"
+
+
+def test_explicit_activator_reference_takes_precedence():
+    adif = (
+        "<CALL:5>VK2IO"
+        "<MY_WWFF_REF:9>VKFF-1234"
+        "<MY_SIG:4>WWFF"
+        "<MY_SIG_INFO:9>VKFF-5678"
+        "<EOR>"
+    )
+
+    qso = parse_adif(adif)[0]
+    classified = classify_awards(qso)
+
+    assert classified.awards["WWFF"].activator == "VKFF-1234"
+
+
+def test_award_without_reference_is_not_classified():
+    adif = (
+        "<CALL:5>VK2IO"
+        "<SIG:4>POTA"
+        "<MY_SIG:4>SOTA"
+        "<EOR>"
+    )
+
+    qso = parse_adif(adif)[0]
+    classified = classify_awards(qso)
+
+    assert classified.awards == {}
