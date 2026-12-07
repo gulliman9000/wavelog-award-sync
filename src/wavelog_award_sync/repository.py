@@ -6,6 +6,8 @@ from .database import Database
 from .models import AwardReferences, ClassifiedQSO, QSO
 from .reconciliation import qso_identity, reconcile_qsos
 
+from datetime import datetime
+
 @dataclass
 class ImportResult:
     """Outcome of importing one QSO."""
@@ -557,6 +559,322 @@ class AwardRepository:
                 reference_ids[award] = existing["id"]
 
         return reference_ids
+
+    
+    def create_activation(
+        self,
+        award: str,
+        reference: str,
+        start_date: str,
+        end_date: str | None = None,
+        station_callsign: str | None = None,
+        notes: str | None = None,
+    ) -> int:
+        """Create an individual activation and return its database ID."""
+
+        award = award.strip().upper()
+        reference = reference.strip().upper()
+
+        if award not in ("WWFF", "POTA", "SOTA"):
+            raise ValueError("Unsupported award.")
+
+        if not reference:
+            raise ValueError("Activation reference must not be empty.")
+
+        try:
+            start = datetime.strptime(start_date, "%Y%m%d")
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "Start date must use YYYYMMDD format."
+            ) from exc
+
+        if end_date is not None:
+            try:
+                end = datetime.strptime(end_date, "%Y%m%d")
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "End date must use YYYYMMDD format."
+                ) from exc
+
+            if end < start:
+                raise ValueError(
+                    "End date cannot be before start date."
+                )
+
+        if station_callsign is not None:
+            station_callsign = station_callsign.strip().upper() or None
+
+        with self.database.session() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO activations (
+                    award,
+                    reference,
+                    start_date,
+                    end_date,
+                    station_callsign,
+                    notes
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    award,
+                    reference,
+                    start_date,
+                    end_date,
+                    station_callsign,
+                    notes.strip() if notes else None,
+                ),
+            )
+
+            return cursor.lastrowid
+
+    def get_activation(
+        self,
+        activation_id: int,
+    ) -> sqlite3.Row | None:
+        """Retrieve one activation by its database ID."""
+
+        with self.database.session() as connection:
+            return connection.execute(
+                """
+                SELECT *
+                FROM activations
+                WHERE id = ?
+                """,
+                (activation_id,),
+            ).fetchone()
+
+    def list_activations(
+        self,
+        award: str | None = None,
+    ) -> list[sqlite3.Row]:
+        """List activations, optionally filtered by award."""
+
+        with self.database.session() as connection:
+            if award is not None:
+                award = award.strip().upper()
+
+                if award not in ("WWFF", "POTA", "SOTA"):
+                    raise ValueError("Unsupported award.")
+
+                return connection.execute(
+                    """
+                    SELECT *
+                    FROM activations
+                    WHERE award = ?
+                    ORDER BY start_date DESC, id DESC
+                    """,
+                    (award,),
+                ).fetchall()
+
+            return connection.execute(
+                """
+                SELECT *
+                FROM activations
+                ORDER BY start_date DESC, id DESC
+                """
+            ).fetchall()
+
+    def assign_qso_to_activation(
+        self,
+        qso_id: int,
+        award: str,
+        activation_id: int,
+    ) -> None:
+        """Associate an activator award reference with an activation."""
+
+        award = award.strip().upper()
+
+        if award not in ("WWFF", "POTA", "SOTA"):
+            raise ValueError("Unsupported award.")
+
+        with self.database.session() as connection:
+            activation = connection.execute(
+                """
+                SELECT *
+                FROM activations
+                WHERE id = ?
+                """,
+                (activation_id,),
+            ).fetchone()
+
+            if activation is None:
+                raise ValueError("Activation does not exist.")
+
+            if activation["award"] != award:
+                raise ValueError(
+                    "Activation award does not match QSO award."
+                )
+
+            reference = connection.execute(
+                """
+                SELECT id, activator_reference, activation_id
+                FROM award_references
+                WHERE qso_id = ? AND award = ?
+                """,
+                (qso_id, award),
+            ).fetchone()
+
+            if reference is None or not reference["activator_reference"]:
+                raise ValueError(
+                    "QSO has no activator reference for this award."
+                )
+
+            if (
+                reference["activator_reference"].strip().upper()
+                != activation["reference"].strip().upper()
+            ):
+                raise ValueError(
+                    "Activation reference does not match QSO activator reference."
+                )
+
+            qso = connection.execute(
+                """
+                SELECT qso_date
+                FROM qsos
+                WHERE id = ?
+                """,
+                (qso_id,),
+            ).fetchone()
+
+            if qso is None:
+                raise ValueError("QSO does not exist.")
+
+            if qso["qso_date"] < activation["start_date"]:
+                raise ValueError(
+                    "QSO date is before the activation start date."
+                )
+
+            if (
+                activation["end_date"] is not None
+                and qso["qso_date"] > activation["end_date"]
+            ):
+                raise ValueError(
+                    "QSO date is after the activation end date."
+                )
+
+            existing_activation_id = reference["activation_id"]
+
+            if (
+                existing_activation_id is not None
+                and existing_activation_id != activation_id
+            ):
+                raise ValueError(
+                    "QSO is already assigned to another activation."
+                )
+
+            connection.execute(
+                """
+                UPDATE award_references
+                SET activation_id = ?,
+                    updated_at = strftime(
+                        '%Y-%m-%dT%H:%M:%SZ', 'now'
+                    )
+                WHERE id = ?
+                """,
+                (activation_id, reference["id"]),
+            )
+
+
+    def list_unassigned_activator_references(
+        self,
+        award: str | None = None,
+    ) -> list[sqlite3.Row]:
+        """
+        List activator references that have not been assigned
+        to an individual activation.
+
+        Optionally filter by award.
+        """
+
+        if award is not None:
+            award = award.strip().upper()
+
+            if award not in ("WWFF", "POTA", "SOTA"):
+                raise ValueError("Unsupported award.")
+
+        query = """
+            SELECT
+                ar.id AS award_reference_id,
+                ar.qso_id,
+                ar.award,
+                ar.activator_reference,
+                q.callsign,
+                q.qso_date,
+                q.time_on,
+                q.band,
+                q.mode,
+                q.frequency
+            FROM award_references ar
+            JOIN qsos q ON q.id = ar.qso_id
+            WHERE ar.activator_reference IS NOT NULL
+            AND ar.activation_id IS NULL
+        """
+
+        parameters = ()
+
+        if award is not None:
+            query += " AND ar.award = ?"
+            parameters = (award,)
+
+        query += """
+            ORDER BY
+                q.qso_date,
+                q.time_on,
+                q.callsign,
+                ar.award
+        """
+
+        with self.database.session() as connection:
+            return connection.execute(
+                query,
+                parameters,
+            ).fetchall()
+
+    def list_activation_qsos(
+        self,
+        activation_id: int,
+    ) -> list[sqlite3.Row]:
+        """
+        List QSOs assigned to a specific activation.
+        """
+
+        activation = self.get_activation(activation_id)
+
+        if activation is None:
+            raise ValueError("Activation does not exist.")
+
+        query = """
+            SELECT
+                ar.id AS award_reference_id,
+                ar.qso_id,
+                ar.award,
+                ar.hunter_reference,
+                ar.activator_reference,
+                ar.activation_id,
+                q.callsign,
+                q.qso_date,
+                q.time_on,
+                q.band,
+                q.mode,
+                q.frequency,
+                q.raw_adif
+            FROM award_references ar
+            JOIN qsos q ON q.id = ar.qso_id
+            WHERE ar.activation_id = ?
+            ORDER BY
+                q.qso_date,
+                q.time_on,
+                q.callsign
+        """
+
+        with self.database.session() as connection:
+            return connection.execute(
+                query,
+                (activation_id,),
+            ).fetchall()            
+
 
     def create_submission_batch(
         self,

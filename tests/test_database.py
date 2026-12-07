@@ -246,3 +246,20 @@ def test_award_reference_requires_at_least_one_role(tmp_path):
                 """,
                 (qso_id, "WWFF"),
             )
+
+
+def test_database_creates_missing_parent_directory(tmp_path):
+    database_path = tmp_path / "new_folder" / "nested" / "awards.db"
+
+    db = Database(database_path)
+    db.initialize()
+
+    assert database_path.exists()
+    assert database_path.parent.is_dir()
+
+    with db.session() as connection:
+        result = connection.execute(
+            "SELECT version FROM schema_version"
+        ).fetchone()
+
+    assert result["version"] == 1
